@@ -5,6 +5,7 @@
 # Modified by radiolab81:
 #   V1.1.1, 11.11.2026: UDP field strength control, sferics / lightning simulation (AMWaveSynth protocol)
 #   V1.2.6, 30.11.2026: settings smisdr_mode_switch, smisdr_iq_dsp, smisdr_duc_commands (parlioSDR operating mode)
+#   V1.2.8, 04.12.2026: live_noise_port (broadband noise floor, UDP)
 ####################################################
 
 import logging
@@ -28,6 +29,7 @@ DEFAULT_DISPLAY_VARIANT = 1
 
 DEFAULT_LIVE_CONTROL_PORT = 8888
 DEFAULT_LIVE_SFERICS_PORT = 8889
+DEFAULT_LIVE_NOISE_PORT = 8890
 
 
 class ConfigError(Exception):
@@ -68,6 +70,7 @@ class PlayerConfig:
         self.live_stations_file = None
         self.live_control_port = DEFAULT_LIVE_CONTROL_PORT
         self.live_sferics_port = DEFAULT_LIVE_SFERICS_PORT
+        self.live_noise_port = DEFAULT_LIVE_NOISE_PORT
         self.stemlab_live_lo_freq = None
         self.stemlab_live_sample_rate = None
         self.smisdr_address = "127.0.0.1"
@@ -203,6 +206,14 @@ class PlayerConfig:
         except (TypeError, ValueError) as exc:
             raise ConfigError(tr("invalid value for {key} in {file}: {error}").format(
                 key="live_sferics_port", file=self.CONFIG_FILE, error=exc)) from exc
+        try:
+            self.live_noise_port = int(self._raw_config.get(
+                "live_noise_port", DEFAULT_LIVE_NOISE_PORT))
+            if not 0 <= self.live_noise_port <= 65535:
+                raise ValueError("port out of range 0..65535")
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(tr("invalid value for {key} in {file}: {error}").format(
+                key="live_noise_port", file=self.CONFIG_FILE, error=exc)) from exc
 
         self.stemlab_live_lo_freq = self._raw_config.get("stemlab_live_lo_freq")
         self.stemlab_live_sample_rate = self._raw_config.get("stemlab_live_sample_rate")

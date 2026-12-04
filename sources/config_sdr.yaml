@@ -6,6 +6,7 @@
 #   V1.1.1, 11.11.2026: UDP field strength control, sferics / lightning simulation (AMWaveSynth protocol)
 #   V1.2.6, 30.11.2026: smisdr_offset for all DAC widths; smisdr_mode_switch, smisdr_iq_dsp, smisdr_duc_commands
 #   V1.2.7, 01.12.2026: #EXTPARAM_BW / Bandbreite is applied as low-pass filter in COHI-Stream
+#   V1.2.8, 04.12.2026: live_noise_port (broadband noise floor)
 ####################################################
 
 # Configuration file of COHI-Player-Universal.
@@ -278,6 +279,16 @@ live_control_port: 8888
 # 0 = sferics port off.
 # Test: echo -n "800:12.5" | nc -u -w0 127.0.0.1 8889
 live_sferics_port: 8889
+
+# UDP port for the broadband noise floor (band noise) of the live stations,
+# AMWaveSynth protocol. One text datagram: "SNR_DB[:BW_KHZ]" or "off", e.g.
+# "35" = an unmodulated carrier (gain 1.0) is 35 dB above the noise in 9 kHz
+# (BW_KHZ optional, default 9). White noise over the whole transmitted band,
+# off until the first command. Active with live streams only; a band recording
+# (COHI-Player+Stream) already contains its own noise and is not changed.
+# 0 = noise port off.
+# Test: echo -n "35" | nc -u -w0 127.0.0.1 8890
+live_noise_port: 8890
 
 # Only for hwconfig: stemlab or smisdr_iq together with program_variant: COHI-Stream.
 # The live stations are generated around a centre frequency (LO) and

@@ -1,6 +1,7 @@
 ####################################################
 # COHI-Player-Universal
 # Live streams (COHI-Stream, COHI-Player+Stream) for I/Q baseband backends
+#   V1.2.8, 04.12.2026: broadband noise floor on its own UDP port (--live-noise-port)
 ####################################################
 
 # Mixin for backends that transfer complex baseband I/Q to the hardware
@@ -154,13 +155,14 @@ class IqLiveMixin:
 
     def _init_live(self, live_enabled=False, program_variant="COHI-Player",
                    live_stations_file=None, live_upconverter_tool_path=None,
-                   live_control_port=0, live_sferics_port=0):
+                   live_control_port=0, live_sferics_port=0, live_noise_port=0):
         self.live_enabled = bool(live_enabled)
         self.program_variant = program_variant
         self.live_stations_file = live_stations_file
         self.live_upconverter_tool_path = live_upconverter_tool_path or DEFAULT_LIVE_UPCONVERTER_PATH
         self.live_control_port = int(live_control_port or 0)
         self.live_sferics_port = int(live_sferics_port or 0)
+        self.live_noise_port = int(live_noise_port or 0)
         self._live_stations = []
         self._live_process = None
         self._live_sink = None
@@ -255,6 +257,8 @@ class IqLiveMixin:
             command += ["--live-control-port", str(self.live_control_port)]
         if self.live_sferics_port > 0:
             command += ["--live-sferics-port", str(self.live_sferics_port)]
+        if self.live_noise_port > 0:
+            command += ["--live-noise-port", str(self.live_noise_port)]
         mod_depth = live_streams.station_list_mod_depth(stations)
         if mod_depth is not None:
             command += ["--modulation-depth", f"{mod_depth:.4f}"]

@@ -1,7 +1,7 @@
 # COHI-Player-Universal
 
 
-**Version 1.2.7** · License: [GPL-3.0](LICENSE)
+**Version 1.2.8** · License: [GPL-3.0](LICENSE)
 
 Original author: Claus Peter Gallenmiller (v1.0.0, [CPG-Archive/COHI-Player-Universal](https://github.com/CPG-Archive/COHI-Player-Universal)).
 Extensions by radiolab81:
@@ -16,6 +16,7 @@ Extensions by radiolab81:
 - **v1.2.5** (26.11.2026, CPG): installer: optional download of sample files (list in `installer/sample_files.txt`) to check the function right after the installation, optional installation of the AMWaveSynthPropagationSimulator, update check and self-update, German/English user interface (`--lang`)
 - **v1.2.6** (30.11.2026, RL81): parlioSDR operating mode on the control port: the player switches between `mode raw` (finished RF samples, `smisdr`) and `mode duc` (soft DUC of the ESP32, `smisdr_iq`) by itself, before it opens the data connection (`smisdr_mode_switch`, `smisdr_iq_dsp`, `smisdr_duc_commands`, new module `smisdr_modes.py`); `smisdr_offset` (offset binary for unsigned DACs) now acts on all DAC widths of `smisdr` (8, 816, 10, 12 and 14 bit); unit tests in `sources/tests`
 - **v1.2.7** (01.12.2026, RL81): COHI-Stream: the audio bandwidth of a station (`Bandbreite` / `#EXTPARAM_BW`) is now applied to the stream audio as a low-pass filter (ffmpeg, approx. 24 dB/octave) instead of being display only; the decoder log line shows bandwidth and filter
+- **v1.2.8** (04.12.2026): broadband noise floor for the live stations on its own UDP port (`live_noise_port`, default `8890`, AMWaveSynth protocol, see 5.6); sferics: the amplitude of a lightning is limited in `cohi_native_upconverter` (protection against integer overflow)
 
   
 COHI-Player turns a Raspberry Pi or PC into a small "broadcast station" for vintage radios. It replays recordings of complete AM broadcast bands and/or current internet radio streams on several freely selectable carrier frequencies at the same time, so that an old receiver can be tuned across the dial just like in its day. 
@@ -451,6 +452,7 @@ In COHI-Player+Stream the LO frequency and sample rate are taken from the WAV re
 | `live_stations_file` | Station list for COHI-Stream: a `.csv` or `.m3u` file, see 5.4 |
 | `live_control_port` | UDP port (default `8888`, `0` = off) for remote control of the field strength of each live station, see 5.6 |
 | `live_sferics_port` | UDP port (default `8889`, `0` = off) for the sferics / lightning simulation, see 5.6 |
+| `live_noise_port` | UDP port (default `8890`, `0` = off) for the broadband noise floor of the live stations, see 5.6 |
 | `debug_spectrum_window`, `debug_timedomain_window` | `true` opens additional windows with spectrum/waterfall and waveform of the output signal. Only with `display_variant: 2`; uses `pyqtgraph` (part of `requirements.txt`) |
 
 The debug option is only working at Raspberry Pi OS / Linux.
@@ -690,7 +692,16 @@ echo -n "603000:0.3" | nc -u -w0 127.0.0.1 8888
 echo -n "800:12.5" | nc -u -w0 127.0.0.1 8889
 ```
 
-Note: the values are held in the running upconverter process only. It is restarted when the station list is changed (and in COHI-Player+Stream when the recording / sample rate changes); the gains then return to `1.0` until the next command, so the simulator should repeat its values periodically. Recompile the tools with `make` after updating.
+**Noise floor** (`live_noise_port`, default `8890`, `0` = off): one datagram `SNR_DB[:BW_KHZ]` or `off`, e.g. `35` or `35:9`. `SNR_DB` is the ratio of an unmodulated carrier with gain 1.0 to the noise in the reference bandwidth `BW_KHZ` (default 9 kHz); `off` (or 100 dB and more) switches the noise off, it is off until the first command. Continuous white noise (Gaussian approximation) is added over the whole transmitted band, in front of the DAC scaling, so it works for every DAC width and also dithers the quantisation of 8 bit outputs. Like the sferics it follows the live level (`fl2k_live_gain_shift`) and is active only while live stations are running; the noise of a band recording in COHI-Player+Stream is not changed, so only the live part gets the extra noise. With STEMlab / `smisdr_iq` the noise is complex baseband noise within the transmitted band (SNR relative to the carrier in the same bandwidth). Typical values: 40-50 dB local station by day, 20-30 dB in the evening, below 20 dB for night-time DX; at 8 bit the quantisation noise limits the usable SNR to roughly 45-50 dB.
+
+```bash
+echo -n "35" | nc -u -w0 127.0.0.1 8890
+echo -n "off" | nc -u -w0 127.0.0.1 8890
+```
+
+A small generator with location x time-of-day profiles and slow level drift is available as `noise_generator.py` in the AMWaveSynth project (`amtxgui/`); it works here unchanged (`-i <IP of the player> -p 8890`).
+
+Note: the values are held in the running upconverter process only. It is restarted when the station list is changed (and in COHI-Player+Stream when the recording / sample rate changes); the gains then return to `1.0` and the noise floor to `off` until the next command, so the simulator / generator should repeat its values periodically.
 
 ---
 

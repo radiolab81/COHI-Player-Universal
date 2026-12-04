@@ -4,6 +4,7 @@
 // Author: Claus Peter Gallenmiller, cpg-radio@gmx.de
 // Modified by radiolab81:
 //   V1.1.1, 11.11.2026: UDP field strength control, sferics / lightning simulation (AMWaveSynth protocol)
+//   V1.2.8, 04.12.2026: broadband noise floor on its own UDP port (--live-noise-port)
 ////////////////////////////////////////////////////
 
 #include <algorithm>
@@ -20,6 +21,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -230,6 +232,102 @@ struct SfericsState {
     }
 };
 
+
+// Rauschteppich (Band Noise Floor), AMWaveSynth-kompatibles Protokoll auf eigenem UDP-Port:
+// Datagramm "SNR_DB[:BW_KHZ]" oder "off". SNR_DB = Traeger/Rausch-Abstand eines unmodulierten
+// Traegers mit Gain 1.0 in der Bezugsbandbreite BW_KHZ (Default 9 kHz). Das Rauschen ist weiss
+// (Gauss-Naeherung) ueber das gesamte erzeugte Band. g_noise_factor haelt den Rauschpegel
+// relativ zur Traegeramplitude 1.0 (komplexes Basisband: sigma(I) = sigma(Q) = sqrt(fs / (2 * bw)) * 10^(-SNR/20)); 0 = aus.
+std::atomic<float> g_noise_factor{0.0f};
+std::atomic<float> g_noise_snr_db{1000.0f};   // nur fuer die Log-Ausgabe
+
+struct NoiseArgs {
+    int port;
+    double rate;           // Abtastrate des Mischers (Hz)
+    const char* tool_name;
+};
+
+void* noise_receiver(void* arg) {
+    NoiseArgs* na = static_cast<NoiseArgs*>(arg);
+    int sock = socket(AF_INET, SOCK_DGRAM, 0);
+    if (sock < 0) {
+        std::fprintf(stderr, "%s: Rausch-Port %d: Socket konnte nicht angelegt werden\n",
+                     na->tool_name, na->port);
+        return nullptr;
+    }
+    int reuse = 1;
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    struct sockaddr_in addr;
+    std::memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<uint16_t>(na->port));
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(sock, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) != 0) {
+        std::fprintf(stderr, "%s: Rausch-Port UDP %d: bind() fehlgeschlagen - "
+                     "Rauschteppich nicht verfuegbar\n", na->tool_name, na->port);
+        close(sock);
+        return nullptr;
+    }
+    std::fprintf(stderr, "%s: Rausch-Port UDP %d bereit (Format SNR_DB[:BW_KHZ] oder off)\n",
+                 na->tool_name, na->port);
+
+    char buf[256];
+    bool first_message_logged = false;
+    while (true) {
+        ssize_t n = recv(sock, buf, sizeof(buf) - 1, 0);
+        if (n <= 0) {
+            usleep(1000);
+            continue;
+        }
+        buf[n] = '\0';
+        if (strncasecmp(buf, "off", 3) == 0) {
+            g_noise_factor.store(0.0f, std::memory_order_relaxed);
+            g_noise_snr_db.store(1000.0f, std::memory_order_relaxed);
+            std::fprintf(stderr, "%s: Rauschteppich aus\n", na->tool_name);
+            continue;
+        }
+        double snr_db = 0.0, bw_khz = 9.0;
+        int cnt = std::sscanf(buf, "%lf:%lf", &snr_db, &bw_khz);
+        if (cnt < 1 || !std::isfinite(snr_db)) continue;
+        if (cnt < 2 || !std::isfinite(bw_khz)) bw_khz = 9.0;
+        if (bw_khz < 0.1) bw_khz = 0.1;
+        if (snr_db >= 100.0) {                     // >= 100 dB = aus
+            g_noise_factor.store(0.0f, std::memory_order_relaxed);
+            g_noise_snr_db.store(1000.0f, std::memory_order_relaxed);
+            continue;
+        }
+        if (snr_db < -20.0) snr_db = -20.0;
+        // Weisses Rauschen ueber die Mischerbandbreite -> Leistung in bw_khz herausrechnen
+        double factor = std::sqrt(na->rate / (2.0 * bw_khz * 1000.0)) * std::pow(10.0, -snr_db / 20.0);
+        g_noise_factor.store(static_cast<float>(factor), std::memory_order_relaxed);
+        g_noise_snr_db.store(static_cast<float>(snr_db), std::memory_order_relaxed);
+        if (!first_message_logged) {
+            std::fprintf(stderr, "%s: erster Rauschbefehl: SNR %.1f dB in %.1f kHz\n",
+                         na->tool_name, snr_db, bw_khz);
+            first_message_logged = true;
+        }
+    }
+    return nullptr;
+}
+
+struct NoiseState {
+    float factor = 0.0f;
+    uint32_t prng = 0x9E3779B9u;
+
+    // einmal pro Batch aufrufen: aktuellen Pegel uebernehmen
+    void poll() { factor = g_noise_factor.load(std::memory_order_relaxed); }
+    // Normalverteilter Wert (Sigma = 1): Summe aus 4 gleichverteilten Bytes eines
+    // Xorshift32 (Sigma der Summe = 147.8, Mittelwert 510)
+    float gauss() {
+        prng ^= prng << 13;
+        prng ^= prng >> 17;
+        prng ^= prng << 5;
+        int32_t s = static_cast<int32_t>(prng & 0xFF) + static_cast<int32_t>((prng >> 8) & 0xFF)
+                  + static_cast<int32_t>((prng >> 16) & 0xFF) + static_cast<int32_t>(prng >> 24);
+        return static_cast<float>(s - 510) * (1.0f / 147.8f);
+    }
+};
+
 void* live_channel_receiver(void* arg) {
     LiveChannel* ch = static_cast<LiveChannel*>(arg);
     uint8_t buf[4096];
@@ -335,6 +433,7 @@ struct Args {
     double live_gain = 1.0;
     int live_control_port = 0;
     int live_sferics_port = 0;
+    int live_noise_port = 0;
     std::vector<LiveChannelArg> live_channels;
 };
 
@@ -395,6 +494,10 @@ bool parse_args(int argc, char** argv, Args& out) {
             const char* v = next_value("--live-sferics-port");
             if (!v) return false;
             out.live_sferics_port = std::atoi(v);
+        } else if (arg == "--live-noise-port") {
+            const char* v = next_value("--live-noise-port");
+            if (!v) return false;
+            out.live_noise_port = std::atoi(v);
         } else if (arg == "--live-channel") {
             const char* v = next_value("--live-channel");
             if (!v) return false;
@@ -454,6 +557,15 @@ int main(int argc, char** argv) {
     }
     SfericsState sferics;
 
+    NoiseArgs noise_args{args.live_noise_port, args.iq_sample_rate,
+                         "cohi_stemlab_live_upconverter"};
+    if (args.live_noise_port > 0) {
+        pthread_t noise_tid;
+        pthread_create(&noise_tid, nullptr, noise_receiver, &noise_args);
+        pthread_detach(noise_tid);
+    }
+    NoiseState noise;
+
     const size_t OUTPUT_BATCH_SIZE = 4096;
     std::vector<float> out_buf(OUTPUT_BATCH_SIZE * 2);
 
@@ -469,6 +581,7 @@ int main(int argc, char** argv) {
     while (true) {
         auto batch_started_at = std::chrono::steady_clock::now();
         sferics.poll();
+        noise.poll();
 
         for (size_t out_idx = 0; out_idx < OUTPUT_BATCH_SIZE; ++out_idx) {
             for (size_t i = 0; i < n_live_channels; ++i) {
@@ -527,6 +640,12 @@ int main(int argc, char** argv) {
                 i_sum += sferics.noise() * burst_scale;
                 q_sum += sferics.noise() * burst_scale;
                 sferics.step_env();
+            }
+            if (noise.factor > 0.0f) {
+                // Rauschteppich: komplexes Rauschen (I und Q unabhaengig), Referenz = Traeger 1.0;
+                // vor der Normierung addiert, damit er wie die Traeger skaliert
+                i_sum += noise.gauss() * noise.factor;
+                q_sum += noise.gauss() * noise.factor;
             }
             out_buf[2 * out_idx]     = (i_sum / norm) * gain_f;
             out_buf[2 * out_idx + 1] = (q_sum / norm) * gain_f;
