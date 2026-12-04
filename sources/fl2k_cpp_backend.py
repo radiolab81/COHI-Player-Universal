@@ -4,6 +4,7 @@
 # Author: Claus Peter Gallenmiller, cpg-radio@gmx.de
 # Modified by radiolab81:
 #   V1.1.1, 11.11.2026: UDP field strength control, sferics / lightning simulation (AMWaveSynth protocol)
+#   V1.2.9, 04.12.2026: broadband noise floor on its own UDP port (--live-noise-port)
 ####################################################
 
 import logging
@@ -58,7 +59,8 @@ class Fl2kCppBackend(Fl2kBackend):
 
     def __init__(self, fl2k_tool_path=None, upconverter_tool_path=None,
                  live_enabled=False, live_stations_file=None, live_control_port=0,
-                 live_sferics_port=0, live_gain_shift=DEFAULT_LIVE_GAIN_SHIFT, parent=None):
+                 live_sferics_port=0, live_gain_shift=DEFAULT_LIVE_GAIN_SHIFT, parent=None,
+                 live_noise_port=0):
         super().__init__(fl2k_tool_path=fl2k_tool_path, ffmpeg_tool_path=None, parent=parent)
         self.live_gain_shift, self.live_gain_trim = split_live_gain_shift(live_gain_shift)
         self._configured_live_gain_shift = max(0.0, float(live_gain_shift))
@@ -73,6 +75,7 @@ class Fl2kCppBackend(Fl2kBackend):
         self.live_stations_file = live_stations_file
         self.live_control_port = int(live_control_port or 0)
         self.live_sferics_port = int(live_sferics_port or 0)
+        self.live_noise_port = int(live_noise_port or 0)
         self._live_stations = []
         self._port_starved_streak = {}
 
@@ -274,6 +277,8 @@ class Fl2kCppBackend(Fl2kBackend):
                 command += ["--live-control-port", str(self.live_control_port)]
             if self.live_sferics_port > 0:
                 command += ["--live-sferics-port", str(self.live_sferics_port)]
+            if self.live_noise_port > 0:
+                command += ["--live-noise-port", str(self.live_noise_port)]
         if self.debug_udp_port:
             command += ["--debug-udp-port", str(self.debug_udp_port)]
         logger.info("fl2k (cpp): cohi_native_upconverter command: %s", " ".join(command))

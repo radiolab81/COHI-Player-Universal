@@ -2,6 +2,7 @@
 # COHI-Player-Universal
 # Output backend smiSDR / parlioSDR with FPGA DUC (hwconfig: smisdr_iq)
 # V1.2.6, 30.11.2026, RL81: parlioSDR operating mode (soft DUC of the ESP32 or FPGA), see smisdr_modes.py
+# V1.2.9, 04.12.2026: RL81: live_noise_port (broadband noise floor, UDP)
 ####################################################
 
 # Baseband I/Q output with in-band signalling for the DUC gateware of
@@ -303,14 +304,16 @@ class SmisdrIqBackend(IqLiveMixin, DeviceBackend):
                  control_port=DEFAULT_CONTROL_PORT, ref_clock_hz=DEFAULT_REF_CLOCK_HZ,
                  live_enabled=False, program_variant="COHI-Player", live_stations_file=None,
                  live_upconverter_tool_path=None, live_control_port=0, live_sferics_port=0,
-                 mode_switch=True, iq_dsp=smisdr_modes.IQ_DSP_AUTO, duc_commands=(), parent=None):
+                 mode_switch=True, iq_dsp=smisdr_modes.IQ_DSP_AUTO, duc_commands=(), parent=None,
+                 live_noise_port=0):
         # parlioSDR operating mode (see smisdr_modes.py): with mode_switch the device is put into
         # "mode duc" (soft DUC of the ESP32, iq_dsp auto / soft) or kept in "mode raw" for an FPGA
         # behind the ESP32 (iq_dsp fpga) before the data connection is opened; duc_commands are
         # extra "duc ..." settings sent after the switch to the soft DUC
         super().__init__(parent)
         self._init_live(live_enabled, program_variant, live_stations_file,
-                        live_upconverter_tool_path, live_control_port, live_sferics_port)
+                        live_upconverter_tool_path, live_control_port, live_sferics_port,
+                        live_noise_port)
         self._paced = None
         self._float_mode = False
         self.address = address or DEFAULT_ADDRESS

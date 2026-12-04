@@ -2,6 +2,7 @@
 # COHI-Player-Universal
 # Tests of the parlioSDR operating mode (mode raw / mode duc)
 # V1.2.6, 30.11.2026, RL81
+# V1.2.9, 04.12.2026, RL81 added live_noise_port
 ####################################################
 
 """
@@ -328,7 +329,7 @@ class ConfigTest(unittest.TestCase):
                         smisdr_duc_commands=["duc offset on"])
         cfg.live_enabled = False
         for name in ("program_variant", "live_stations_file", "stemlab_live_upconverter_path",
-                     "live_control_port", "live_sferics_port"):
+                     "live_control_port", "live_sferics_port", "live_noise_port"):
             if not hasattr(cfg, name):
                 setattr(cfg, name, None)
         backend = backend_factory.create_backend(cfg)

@@ -5,6 +5,7 @@
 # Modified by radiolab81:
 #   V1.1.1, 11.11.2026: UDP field strength control, sferics / lightning simulation (AMWaveSynth protocol)
 #   V1.2.6, 30.11.2026: parlioSDR operating mode settings passed on to the smisdr backends
+#   V1.2.9, 04.12.2026: live_noise_port passed to the backends
 ####################################################
 
 import logging
@@ -42,6 +43,7 @@ def create_backend(config):
                                       live_stations_file=config.live_stations_file,
                                       live_control_port=config.live_control_port,
                                       live_sferics_port=config.live_sferics_port,
+                                      live_noise_port=config.live_noise_port,
                                       live_gain_shift=config.fl2k_live_gain_shift)
         else:
             from fl2k_backend import Fl2kBackend
@@ -54,7 +56,8 @@ def create_backend(config):
                                   live_stations_file=config.live_stations_file,
                                   live_upconverter_tool_path=config.stemlab_live_upconverter_path,
                                   live_control_port=config.live_control_port,
-                                  live_sferics_port=config.live_sferics_port)
+                                  live_sferics_port=config.live_sferics_port,
+                                  live_noise_port=config.live_noise_port)
     elif config.hwconfig == "smisdr":
         from smisdr_backend import SmisdrBackend
         backend = SmisdrBackend(address=config.smisdr_address,
@@ -69,6 +72,7 @@ def create_backend(config):
                                  live_stations_file=config.live_stations_file,
                                  live_control_port=config.live_control_port,
                                  live_sferics_port=config.live_sferics_port,
+                                 live_noise_port=config.live_noise_port,
                                  live_gain_shift=config.fl2k_live_gain_shift)
     elif config.hwconfig == "smisdr_iq":
         from smisdr_iq_backend import SmisdrIqBackend
@@ -84,7 +88,8 @@ def create_backend(config):
                                    live_stations_file=config.live_stations_file,
                                    live_upconverter_tool_path=config.stemlab_live_upconverter_path,
                                    live_control_port=config.live_control_port,
-                                   live_sferics_port=config.live_sferics_port)
+                                   live_sferics_port=config.live_sferics_port,
+                                   live_noise_port=config.live_noise_port)
     else:
         raise ValueError(tr("unknown hwconfig '{value}' in config_sdr.yaml (known: {known})").format(
             value=config.hwconfig, known=", ".join(KNOWN_HWCONFIGS)))

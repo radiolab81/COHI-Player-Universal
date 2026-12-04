@@ -6,6 +6,7 @@
 #   V1.1.0, 10.11.2026: smiSDR / parlioSDR output with 8 to 14 bit DAC formats
 #   V1.1.1, 11.11.2026: UDP field strength control, sferics / lightning simulation (AMWaveSynth protocol)
 #   V1.2.6, 30.11.2026: smisdr_offset (offset binary) for all DAC widths; parlioSDR operating mode (mode raw), see smisdr_modes.py
+#   V1.2.9, 04.12.2026: live_noise_port (broadband noise floor, UDP)
 ####################################################
 
 # Output backend for smiSDR / parlioSDR (radiolab81), the same network
@@ -186,7 +187,8 @@ class SmisdrBackend(Fl2kCppBackend):
                  sample_format=SMISDR_FORMAT_8, offset_binary=False,
                  upconverter_tool_path=None, live_enabled=False,
                  live_stations_file=None, live_control_port=0, live_sferics_port=0,
-                 live_gain_shift=DEFAULT_LIVE_GAIN_SHIFT, mode_switch=True, parent=None):
+                 live_gain_shift=DEFAULT_LIVE_GAIN_SHIFT, mode_switch=True, parent=None,
+                 live_noise_port=0):
         # mode_switch: parlioSDR is put into "mode raw" before the data connection if it is in the
         # soft DUC mode (see smisdr_modes.py); devices without operating modes are not touched
         # live_gain_shift (Pegel des COHI-Stream-Anteils, siehe
@@ -196,7 +198,8 @@ class SmisdrBackend(Fl2kCppBackend):
                          live_enabled=live_enabled, live_stations_file=live_stations_file,
                          live_control_port=live_control_port,
                          live_sferics_port=live_sferics_port,
-                         live_gain_shift=live_gain_shift, parent=parent)
+                         live_gain_shift=live_gain_shift, parent=parent,
+                         live_noise_port=live_noise_port)
         self.address = address or DEFAULT_ADDRESS
         self.data_port = int(data_port)
         self.control_port = control_port  # None = no control port (fixed hardware)
