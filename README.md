@@ -1,7 +1,7 @@
 # COHI-Player-Universal
 
 
-**Version 1.2.6** · License: [GPL-3.0](LICENSE)
+**Version 1.2.10** · License: [GPL-3.0](LICENSE)
 
 Original author: Claus Peter Gallenmiller (v1.0.0, [CPG-Archive/COHI-Player-Universal](https://github.com/CPG-Archive/COHI-Player-Universal)).
 Extensions by radiolab81:
