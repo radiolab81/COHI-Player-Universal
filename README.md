@@ -18,7 +18,7 @@ Extensions by radiolab81:
 - **v1.2.7** (01.12.2026, RL81): COHI-Stream: the audio bandwidth of a station (`Bandbreite` / `#EXTPARAM_BW`) is now applied to the stream audio as a low-pass filter (ffmpeg, approx. 24 dB/octave) instead of being display only; the decoder log line shows bandwidth and filter
 - **v1.2.8** (01.12.2026, RL81): COHI-Stream: In addition to standard AM stations, support for AM stereo using Motorola C-QUAM has been added
 - **v1.2.9** (04.12.2026, RL81): broadband noise floor for the live stations on its own UDP port (`live_noise_port`, default `8890`, AMWaveSynth protocol, see 5.6); sferics: the amplitude of a lightning is limited in `cohi_native_upconverter` (protection against integer overflow)
-- **v1.2.10** (05.12.2026): noise floor: switchable ITU-R P.372 spectral tilt as optional 3rd field of the noise datagram (`SNR_DB[:BW_KHZ[:TILT]]`, see 5.6), model taken over from AMWaveSynth; without the 3rd field the noise stays white as before
+- **v1.2.10** (05.12.2026, RL81): noise floor: switchable ITU-R P.372 spectral tilt as optional 3rd field of the noise datagram (`SNR_DB[:BW_KHZ[:TILT]]`, see 5.6), model taken over from AMWaveSynth; without the 3rd field the noise stays white as before
   
 COHI-Player turns a Raspberry Pi or PC into a small "broadcast station" for vintage radios. It replays recordings of complete AM broadcast bands and/or current internet radio streams on several freely selectable carrier frequencies at the same time, so that an old receiver can be tuned across the dial just like in its day. 
 
