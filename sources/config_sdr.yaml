@@ -8,6 +8,7 @@
 #   V1.2.7, 01.12.2026: #EXTPARAM_BW / Bandbreite is applied as low-pass filter in COHI-Stream
 #   V1.2.8, 01.12.2026: #EXTPARAM_MODE:AM|CQUAM for AM/AM-Stereo (Motorola C-QUAM) 
 #   V1.2.9, 04.12.2026: live_noise_port (broadband noise floor)
+#   V1.2.10, 05.12.2026: noise floor datagram with optional spectral tilt (3rd field, ITU-R P.372)
 ####################################################
 
 # Configuration file of COHI-Player-Universal.
@@ -288,13 +289,16 @@ live_control_port: 8888
 live_sferics_port: 8889
 
 # UDP port for the broadband noise floor (band noise) of the live stations,
-# AMWaveSynth protocol. One text datagram: "SNR_DB[:BW_KHZ]" or "off", e.g.
+# AMWaveSynth protocol. One text datagram: "SNR_DB[:BW_KHZ[:TILT]]" or "off", e.g.
 # "35" = an unmodulated carrier (gain 1.0) is 35 dB above the noise in 9 kHz
-# (BW_KHZ optional, default 9). White noise over the whole transmitted band,
-# off until the first command. Active with live streams only; a band recording
+# (BW_KHZ optional, default 9). White noise over the whole transmitted band
+# (TILT 0 or omitted), off until the first command.
+# TILT 1 = man-made noise tilted according to ITU-R P.372 (stronger towards low
+# frequencies, power density ~ f^-2.77); SNR_DB then applies at 1 MHz.
+# e.g. "35:9:1". Active with live streams only; a band recording
 # (COHI-Player+Stream) already contains its own noise and is not changed.
 # 0 = noise port off.
-# Test: echo -n "35" | nc -u -w0 127.0.0.1 8890
+# Test: echo -n "35" | nc -u -w0 127.0.0.1 8890   (tilted: "35:9:1")
 live_noise_port: 8890
 
 # Only for hwconfig: stemlab or smisdr_iq together with program_variant: COHI-Stream.

@@ -2,6 +2,7 @@
 # COHI-Player-Universal
 # Tests of the broadband noise floor (live_noise_port)
 # V1.2.9, 04.12.2026
+# V1.2.10, 05.12.2026: tests of the switchable P.372 spectral tilt (3rd field of the datagram)
 ####################################################
 
 """
@@ -97,6 +98,28 @@ def carrier_to_noise_db(x, fs, f_carrier, floor_centres, offset=0.0, bw=9e3):
     return 10 * np.log10(power(f_carrier) / np.median([power(c) for c in floor_centres]))
 
 
+def tilt_model_db(f, fs=None):
+    """expected noise level at RF f relative to 1 MHz (dB): two one-pole low-passes 150 / 400 kHz.
+    fs given: digital one-pole filters at that rate (native tool); None: analogue prototype (stemlab tool)."""
+    def h2(x):
+        if fs is None:
+            return 1 / ((1 + (x / 150e3) ** 2) * (1 + (x / 400e3) ** 2))
+        out = 1.0
+        for fc in (150e3, 400e3):
+            a = 1 - np.exp(-2 * np.pi * fc / fs)
+            b = 1 - a
+            out *= a * a / (1 + b * b - 2 * b * np.cos(2 * np.pi * x / fs))
+        return out
+    return 10 * np.log10(h2(f) / h2(1e6))
+
+
+def noise_level_db(x, fs, centre, offset=0.0, bw=9e3):
+    """noise power in a bw wide window at RF 'centre' (dB, arbitrary reference, same for all centres)"""
+    spectrum = np.abs(np.fft.fft(x * np.hanning(len(x)))) ** 2
+    freq = np.fft.fftfreq(len(x), 1 / fs) + offset
+    return 10 * np.log10(spectrum[(freq > centre - bw / 2) & (freq < centre + bw / 2)].sum())
+
+
 class EndToEndTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -159,6 +182,57 @@ class EndToEndTest(unittest.TestCase):
             v = np.frombuffer(raw, dtype="<f4").astype(float)
             return carrier_to_noise_db(v[0::2] + 1j * v[1::2], fs, 603e3, floor, offset=lo)
         self._check(run, analyse, "stemlab")
+
+    def _check_tilt(self, run, level, centres, model, tolerance, label):
+        """white noise first (no 3rd field = old behaviour), then TILT 1: the level follows the model
+        relative to the white reference and the SNR value is valid at 1 MHz"""
+        self.addCleanup(run.close)
+        time.sleep(SETTLE_S)
+        run.command("30")                                            # no 3rd field -> white
+        white = [level(run.tail(1 << 20), c) for c in centres]
+        self.assertLess(max(white) - min(white), 1.5, f"{label}: no 3rd field must stay white")
+        run.command("30:9:0")                                        # explicit TILT 0 -> white as well
+        white = [level(run.tail(1 << 20), c) for c in centres]
+        self.assertLess(max(white) - min(white), 1.5, f"{label}: TILT 0 is white")
+        run.command("30:9:1")
+        tilted = [level(run.tail(1 << 20), c) for c in centres]
+        for c, w, t in zip(centres, white, tilted):
+            # at 1 MHz the tilted noise equals the white one; elsewhere it follows the model
+            self.assertAlmostEqual(t - np.mean(white), model(c), delta=tolerance,
+                                   msg=f"{label}: tilt at {c / 1e3:.0f} kHz")
+        run.command("30:9:0")                                        # back to white without restart
+        back = [level(run.tail(1 << 20), c) for c in centres]
+        self.assertLess(max(back) - min(back), 1.5, f"{label}: TILT 0 switches back to white")
+
+    def test_native_upconverter_tilt(self):
+        if self.native is None:
+            self.skipTest("no C++ compiler")
+        fs = 5e6
+        centres = [700e3, 850e3, 1000e3, 1300e3, 1800e3]
+        command = [self.native, "--sample-rate", "250000", "--center-freq", "1000000",
+                   "--target-rate", str(int(fs)), "--output-bits", "12", "--output-shift", "6",
+                   "--live-channel", "15001:603000:25000", "--live-channel", "15002:828000:25000",
+                   "--live-gain-shift", "2", "--live-noise-port", str(NOISE_PORT)]
+        run = _Run(command, 2)
+
+        def level(raw, c):
+            return noise_level_db(np.frombuffer(raw, dtype=np.int16).astype(float), fs, c)
+        self._check_tilt(run, level, centres, lambda c: tilt_model_db(c, fs), 1.5, "native")
+
+    def test_stemlab_upconverter_tilt(self):
+        if self.stemlab is None:
+            self.skipTest("no C++ compiler")
+        fs, lo = 1.25e6, 1125e3                                      # as in config_sdr.yaml (stemlab_live_*)
+        centres = [800e3, 950e3, 1000e3, 1300e3, 1600e3]
+        command = [self.stemlab, "--lo-freq", str(int(lo)), "--iq-sample-rate", str(int(fs)),
+                   "--live-channel", "15001:603000:25000", "--live-channel", "15002:828000:25000",
+                   "--live-noise-port", str(NOISE_PORT)]
+        run = _Run(command, 8)
+
+        def level(raw, c):
+            v = np.frombuffer(raw, dtype="<f4").astype(float)
+            return noise_level_db(v[0::2] + 1j * v[1::2], fs, c, offset=lo)
+        self._check_tilt(run, level, centres, tilt_model_db, 2.0, "stemlab")
 
     def test_sferics_amplitude_is_limited(self):
         """a huge sferics amplitude must not crash the tool (float -> int32 cast)"""

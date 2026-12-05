@@ -6,6 +6,8 @@
 //   V1.1.1, 11.11.2026: UDP field strength control, sferics / lightning simulation (AMWaveSynth protocol)
 //   V1.2.8, 01.12.2026: Added Motorola C-QUAM transmission mode
 //   V1.2.9, 04.12.2026: broadband noise floor on its own UDP port (--live-noise-port)
+//   V1.2.10, 05.12.2026: noise floor: switchable ITU-R P.372 spectral tilt (3rd UDP field), same model
+//                        as AMWaveSynth, realised here as a short complex FIR (see NOISE_TILT_TAPS)
 ////////////////////////////////////////////////////
 
 #include <algorithm>
@@ -250,13 +252,70 @@ struct SfericsState {
 // Traegers mit Gain 1.0 in der Bezugsbandbreite BW_KHZ (Default 9 kHz). Das Rauschen ist weiss
 // (Gauss-Naeherung) ueber das gesamte erzeugte Band. g_noise_factor haelt den Rauschpegel
 // relativ zur Traegeramplitude 1.0 (komplexes Basisband: sigma(I) = sigma(Q) = sqrt(fs / (2 * bw)) * 10^(-SNR/20)); 0 = aus.
+//
+// Spektrale Neigung (optional, V1.2.10): Datagramm "SNR_DB[:BW_KHZ[:TILT]]", TILT 0 = weiss (Default,
+// ohne 3. Feld wie bisher), 1 = ITU-R P.372. Man-made-Noise faellt dort mit Fam = c - d*log10(f),
+// d = 27,7 (Leistungsdichte ~ f^-2,77). Gleiches Modell wie im AMWaveSynth-Modulator: zwei Ein-Pol-
+// Tiefpaesse 150 kHz / 400 kHz auf der absoluten HF-Frequenz, SNR-Wert gilt bei 1 MHz.
+// Unterschied zum AMWaveSynth: Dieses Tool arbeitet im komplexen Basisband um den LO. Die Tiefpaesse
+// liegen bei 0 Hz HF, also ausserhalb des Basisbands (bei -LO); als digitale Ein-Pol-Filter waeren sie
+// dort nicht darstellbar (Spiegelung/Periodizitaet). Stattdessen wird die Leistungsdichte
+//     g(f) = |H(f)|^2 / |H(1 MHz)|^2 ,  H(f) = 1 / ((1 + j f/150k) * (1 + j f/400k)) ,  f = LO + f_bb
+// mit einem kurzen komplexen FIR (NOISE_TILT_TAPS Taps, Hamming-Fenster, Frequenzabtast-Entwurf)
+// nachgebildet, der auf das weisse komplexe Rauschen angewendet wird. Das FIR-Design laeuft einmal pro
+// Datagramm im Empfangsthread; die Taps werden ueber einen kleinen Ring (NOISE_TILT_SLOTS) an die
+// Hauptschleife uebergeben. Kosten: NOISE_TILT_TAPS komplexe MACs je Ausgabesample, nur bei TILT 1.
+// Genauigkeit (Abweichung von der Modellkurve im Band, ohne Randbereiche): ca. 0,8 dB rms bei
+// LO 1125 kHz / 1250 kS/s; deutlich schlechter nur bei breitem Band, das HF 0 Hz erreicht.
+constexpr double NOISE_TILT_FC1_HZ = 150000.0;
+constexpr double NOISE_TILT_FC2_HZ = 400000.0;
+constexpr double NOISE_TILT_REF_HZ = 1000000.0;
+constexpr int    NOISE_TILT_TAPS   = 17;      // ungerade; mehr Taps = genauer, aber mehr CPU
+constexpr int    NOISE_TILT_SLOTS  = 4;
+constexpr int    NOISE_TILT_FIRMASK = 31;     // Ringpuffer der Eingangswerte (>= NOISE_TILT_TAPS, 2^n)
 std::atomic<float> g_noise_factor{0.0f};
 std::atomic<float> g_noise_snr_db{1000.0f};   // nur fuer die Log-Ausgabe
+std::atomic<int>   g_noise_tilt_slot{-1};     // -1 = weiss, sonst Index der aktuellen Tap-Tabelle
+float g_noise_tilt_taps[NOISE_TILT_SLOTS][2 * NOISE_TILT_TAPS];   // je Slot: Re[0..N-1], Im[0..N-1]
+
+// Leistungsdichte-Verlauf des Modells, auf 1 MHz normiert (f = absolute HF-Frequenz in Hz)
+static double noise_tilt_shape(double f) {
+    auto h2 = [](double x) {
+        return 1.0 / ((1.0 + (x / NOISE_TILT_FC1_HZ) * (x / NOISE_TILT_FC1_HZ)) *
+                      (1.0 + (x / NOISE_TILT_FC2_HZ) * (x / NOISE_TILT_FC2_HZ)));
+    };
+    return h2(std::fabs(f)) / h2(NOISE_TILT_REF_HZ);
+}
+
+// Komplexen FIR entwerfen: Betragsgang sqrt(g(lo + f_bb)) ueber das Basisband -fs/2..fs/2, linearphasig
+// (Gruppenlaufzeit (N-1)/2 Samples, fuer Rauschen ohne Bedeutung), Hamming-Fenster.
+static void noise_tilt_design(double lo_freq, double fs, float* taps) {
+    const int K = 512;                                       // Frequenzstuetzstellen
+    const int N = NOISE_TILT_TAPS;
+    const double c = 0.5 * (N - 1);
+    std::vector<double> mag(K);
+    for (int k = 0; k < K; ++k) {
+        const double f_bb = (k - K / 2) * fs / K;
+        mag[k] = std::sqrt(noise_tilt_shape(lo_freq + f_bb));
+    }
+    for (int n = 0; n < N; ++n) {
+        double re = 0.0, im = 0.0;
+        for (int k = 0; k < K; ++k) {
+            const double ph = 2.0 * M_PI * (k - K / 2) * (n - c) / K;   // = 2*pi*f_bb*(n-c)/fs
+            re += mag[k] * std::cos(ph);
+            im += mag[k] * std::sin(ph);
+        }
+        const double w = 0.54 - 0.46 * std::cos(2.0 * M_PI * n / (N - 1));
+        taps[n]     = static_cast<float>(w * re / K);
+        taps[N + n] = static_cast<float>(w * im / K);
+    }
+}
 
 struct NoiseArgs {
     int port;
     double rate;           // Abtastrate des Mischers (Hz)
     const char* tool_name;
+    double lo_freq = 0.0;  // LO-Frequenz (Hz): Bezug des Basisbands auf die absolute HF-Frequenz (Neigung)
 };
 
 void* noise_receiver(void* arg) {
@@ -280,11 +339,12 @@ void* noise_receiver(void* arg) {
         close(sock);
         return nullptr;
     }
-    std::fprintf(stderr, "%s: Rausch-Port UDP %d bereit (Format SNR_DB[:BW_KHZ] oder off)\n",
+    std::fprintf(stderr, "%s: Rausch-Port UDP %d bereit (Format SNR_DB[:BW_KHZ[:TILT 0|1]] oder off)\n",
                  na->tool_name, na->port);
 
     char buf[256];
     bool first_message_logged = false;
+    int tilt_next_slot = 0;
     while (true) {
         ssize_t n = recv(sock, buf, sizeof(buf) - 1, 0);
         if (n <= 0) {
@@ -295,27 +355,41 @@ void* noise_receiver(void* arg) {
         if (strncasecmp(buf, "off", 3) == 0) {
             g_noise_factor.store(0.0f, std::memory_order_relaxed);
             g_noise_snr_db.store(1000.0f, std::memory_order_relaxed);
+            g_noise_tilt_slot.store(-1, std::memory_order_relaxed);
             std::fprintf(stderr, "%s: Rauschteppich aus\n", na->tool_name);
             continue;
         }
-        double snr_db = 0.0, bw_khz = 9.0;
-        int cnt = std::sscanf(buf, "%lf:%lf", &snr_db, &bw_khz);
+        double snr_db = 0.0, bw_khz = 9.0, tilt_v = 0.0;
+        int cnt = std::sscanf(buf, "%lf:%lf:%lf", &snr_db, &bw_khz, &tilt_v);
         if (cnt < 1 || !std::isfinite(snr_db)) continue;
         if (cnt < 2 || !std::isfinite(bw_khz)) bw_khz = 9.0;
+        // ohne 3. Feld: weisses Rauschen (rueckwaertskompatibel, wie im AMWaveSynth-Modulator)
+        const bool tilt = (cnt >= 3 && std::isfinite(tilt_v) && tilt_v > 0.5);
         if (bw_khz < 0.1) bw_khz = 0.1;
         if (snr_db >= 100.0) {                     // >= 100 dB = aus
             g_noise_factor.store(0.0f, std::memory_order_relaxed);
             g_noise_snr_db.store(1000.0f, std::memory_order_relaxed);
+            g_noise_tilt_slot.store(-1, std::memory_order_relaxed);
             continue;
         }
         if (snr_db < -20.0) snr_db = -20.0;
         // Weisses Rauschen ueber die Mischerbandbreite -> Leistung in bw_khz herausrechnen
         double factor = std::sqrt(na->rate / (2.0 * bw_khz * 1000.0)) * std::pow(10.0, -snr_db / 20.0);
+        if (tilt) {
+            // Taps in den naechsten freien Slot schreiben und erst danach veroeffentlichen. Die
+            // Normierung steckt im Entwurf (g(1 MHz) = 1), 'factor' bleibt also das weisse Modell.
+            tilt_next_slot = (tilt_next_slot + 1) % NOISE_TILT_SLOTS;
+            noise_tilt_design(na->lo_freq, na->rate, g_noise_tilt_taps[tilt_next_slot]);
+            g_noise_tilt_slot.store(tilt_next_slot, std::memory_order_release);
+        } else {
+            g_noise_tilt_slot.store(-1, std::memory_order_relaxed);
+        }
         g_noise_factor.store(static_cast<float>(factor), std::memory_order_relaxed);
         g_noise_snr_db.store(static_cast<float>(snr_db), std::memory_order_relaxed);
         if (!first_message_logged) {
-            std::fprintf(stderr, "%s: erster Rauschbefehl: SNR %.1f dB in %.1f kHz\n",
-                         na->tool_name, snr_db, bw_khz);
+            std::fprintf(stderr, "%s: erster Rauschbefehl: SNR %.1f dB in %.1f kHz (%s)\n",
+                         na->tool_name, snr_db, bw_khz,
+                         tilt ? "P.372-Neigung, SNR bei 1 MHz" : "weiss");
             first_message_logged = true;
         }
     }
@@ -325,9 +399,41 @@ void* noise_receiver(void* arg) {
 struct NoiseState {
     float factor = 0.0f;
     uint32_t prng = 0x9E3779B9u;
+    // Neigung (V1.2.10): aktuelle FIR-Taps und Verlauf der letzten Eingangswerte (Ringpuffer)
+    bool  tilt = false;
+    float tap_re[NOISE_TILT_TAPS] = {}, tap_im[NOISE_TILT_TAPS] = {};
+    float hist_re[NOISE_TILT_FIRMASK + 1] = {}, hist_im[NOISE_TILT_FIRMASK + 1] = {};
+    unsigned hist_pos = 0;
 
-    // einmal pro Batch aufrufen: aktuellen Pegel uebernehmen
-    void poll() { factor = g_noise_factor.load(std::memory_order_relaxed); }
+    // einmal pro Batch aufrufen: aktuellen Pegel (und ggf. Neigungs-Taps) uebernehmen
+    void poll() {
+        factor = g_noise_factor.load(std::memory_order_relaxed);
+        const int slot = g_noise_tilt_slot.load(std::memory_order_acquire);
+        tilt = (slot >= 0);
+        if (tilt) {
+            for (int n = 0; n < NOISE_TILT_TAPS; ++n) {
+                tap_re[n] = g_noise_tilt_taps[slot][n];
+                tap_im[n] = g_noise_tilt_taps[slot][NOISE_TILT_TAPS + n];
+            }
+        }
+    }
+    // Komplexer Rauschwert (Sigma je Komponente = 1 beim weissen Modell, bei Neigung mit
+    // Betragsgang sqrt(g(f)) gefiltert). Ersetzt die zwei gauss()-Aufrufe fuer I und Q.
+    void next(float& i_out, float& q_out) {
+        const float wi = gauss(), wq = gauss();
+        if (!tilt) { i_out = wi; q_out = wq; return; }
+        hist_pos = (hist_pos + 1) & NOISE_TILT_FIRMASK;
+        hist_re[hist_pos] = wi;
+        hist_im[hist_pos] = wq;
+        float yr = 0.0f, yi = 0.0f;
+        for (int n = 0; n < NOISE_TILT_TAPS; ++n) {              // komplexe Faltung y = h * x
+            const unsigned idx = (hist_pos - n) & NOISE_TILT_FIRMASK;
+            yr += tap_re[n] * hist_re[idx] - tap_im[n] * hist_im[idx];
+            yi += tap_re[n] * hist_im[idx] + tap_im[n] * hist_re[idx];
+        }
+        i_out = yr;
+        q_out = yi;
+    }
     // Normalverteilter Wert (Sigma = 1): Summe aus 4 gleichverteilten Bytes eines
     // Xorshift32 (Sigma der Summe = 147.8, Mittelwert 510)
     float gauss() {
@@ -621,7 +727,7 @@ int main(int argc, char** argv) {
     pilot_osc.init(args.iq_sample_rate);
 
     NoiseArgs noise_args{args.live_noise_port, args.iq_sample_rate,
-                         "cohi_stemlab_live_upconverter"};
+                         "cohi_stemlab_live_upconverter", args.lo_freq};
     if (args.live_noise_port > 0) {
         pthread_t noise_tid;
         pthread_create(&noise_tid, nullptr, noise_receiver, &noise_args);
@@ -748,8 +854,10 @@ int main(int argc, char** argv) {
             if (noise.factor > 0.0f) {
                 // Rauschteppich: komplexes Rauschen (I und Q unabhaengig), Referenz = Traeger 1.0;
                 // vor der Normierung addiert, damit er wie die Traeger skaliert
-                i_sum += noise.gauss() * noise.factor;
-                q_sum += noise.gauss() * noise.factor;
+                float ni, nq;
+                noise.next(ni, nq);          // weiss oder (TILT 1) P.372-geneigt
+                i_sum += ni * noise.factor;
+                q_sum += nq * noise.factor;
             }
             out_buf[2 * out_idx]     = (i_sum / norm) * gain_f;
             out_buf[2 * out_idx + 1] = (q_sum / norm) * gain_f;
