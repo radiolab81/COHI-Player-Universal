@@ -685,8 +685,9 @@ stemlab_live_sample_rate: 1250000     # only COHI-Stream; 250000 / 500000 / 1250
 - Level: the live upconverter delivers carriers with peaks of up to approx. 1.8 times the carrier amplitude. The 14 bit interface is therefore driven such that the sum of the live stations (and in COHI-Player+Stream additionally the WAV baseband) has headroom; the WAV baseband keeps the level it has in COHI-Player. If the sum would still overload the interface, a slow peak limiter reduces the gain (message `level limiter active` in the log file) instead of clipping, which would produce heterodyne whistles. The field strength control (see 5.6) and `autovol` work as usual.
 - The debug windows (spectrum/waterfall, waveform) work as with the STEMlab: they show the complex baseband around the centre frequency.
 
-### 5.6 Remote control of the station field strength (AMWaveSynth protocol)
+### 5.6 Remote control (AMWaveSynth protocol)
 
+**Station field strength**
 In COHI-Stream and COHI-Player+Stream the field strength of every live station can be changed in real time over the network, using the same protocol as [AMWaveSynth](https://github.com/radiolab81/AMWaveSynthPropagationSimulator). This allows, e.g., the AMWaveSynthPropagationSimulator to simulate band openings and closings around sunrise/sunset.
 
 - The C++ upconverter listens on the UDP port `live_control_port` (default `8888`, all network interfaces; `0` switches it off).
