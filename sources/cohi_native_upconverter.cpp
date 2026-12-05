@@ -11,6 +11,8 @@
 //                       mechanism as the live output thread; lead 100 ms / reset threshold
 //                       250 ms in both modes
 //   V1.2.8, 04.12.2026: broadband noise floor on its own UDP port (--live-noise-port); sferics: amplitude limit
+//   V1.2.9, 05.12.2026: noise floor: switchable ITU-R P.372 spectral tilt (3rd UDP field), model taken
+//                       over from AMWaveSynth (two one-pole low-passes 150 / 400 kHz, SNR valid at 1 MHz)
 ////////////////////////////////////////////////////
 
 #include <cstdint>
@@ -476,8 +478,30 @@ struct SfericsState {
 // Traegers mit Gain 1.0 in der Bezugsbandbreite BW_KHZ (Default 9 kHz). Das Rauschen ist weiss
 // (Gauss-Naeherung) ueber das gesamte erzeugte Band. g_noise_factor haelt den Rauschpegel
 // relativ zur Traegeramplitude 1.0 (reelles Signal: sigma = A * sqrt(fs / (4 * bw)) * 10^(-SNR/20)); 0 = aus.
+//
+// Spektrale Neigung (optional, V1.2.9): Datagramm "SNR_DB[:BW_KHZ[:TILT]]", TILT 0 = weiss (Default,
+// ohne 3. Feld wie bisher), 1 = ITU-R P.372. Man-made-Noise faellt dort mit Fam = c - d*log10(f),
+// d = 27,7 (Leistungsdichte ~ f^-2,77). Das Modell ist 1:1 aus dem AMWaveSynth-Modulator uebernommen:
+// zwei Ein-Pol-Tiefpaesse (y += a*(x-y)) mit den Eckfrequenzen 150 kHz / 400 kHz (unterhalb 150 kHz
+// flach). Der SNR-Wert gilt dann bei NOISE_TILT_REF_HZ (1 MHz, dort sind die P.372-Werte angegeben);
+// darunter ist das Rauschen staerker, darueber schwaecher. Das native Tool erzeugt ein reelles Signal
+// direkt auf der Sendefrequenz, die Tiefpaesse wirken daher unmittelbar auf die absolute HF-Frequenz.
+// Die Normierung (Leistungsdichte bei 1 MHz == weisses Modell) steckt in g_noise_factor, die Koeffizienten
+// in g_noise_a1 / g_noise_a2 (Float statt Q16 wie im Integer-Modulator).
+constexpr double NOISE_TILT_FC1_HZ = 150000.0;
+constexpr double NOISE_TILT_FC2_HZ = 400000.0;
+constexpr double NOISE_TILT_REF_HZ = 1000000.0;
 std::atomic<float> g_noise_factor{0.0f};
 std::atomic<float> g_noise_snr_db{1000.0f};   // nur fuer die Log-Ausgabe
+std::atomic<int>   g_noise_tilt{0};           // 0 = weiss, 1 = P.372-Neigung
+std::atomic<float> g_noise_a1{1.0f};          // Koeffizient Tiefpass 1
+std::atomic<float> g_noise_a2{1.0f};          // Koeffizient Tiefpass 2
+
+// |H(f)|^2 eines digitalen Ein-Pol-Tiefpasses y += a*(x-y) bei der Abtastrate fs
+static double onepole_h2(double a, double f, double fs) {
+    double b = 1.0 - a, w = 2.0 * M_PI * f / fs;
+    return (a * a) / (1.0 + b * b - 2.0 * b * std::cos(w));
+}
 
 struct NoiseArgs {
     int port;
@@ -506,7 +530,7 @@ void* noise_receiver(void* arg) {
         close(sock);
         return nullptr;
     }
-    std::fprintf(stderr, "%s: Rausch-Port UDP %d bereit (Format SNR_DB[:BW_KHZ] oder off)\n",
+    std::fprintf(stderr, "%s: Rausch-Port UDP %d bereit (Format SNR_DB[:BW_KHZ[:TILT 0|1]] oder off)\n",
                  na->tool_name, na->port);
 
     char buf[256];
@@ -521,27 +545,47 @@ void* noise_receiver(void* arg) {
         if (strncasecmp(buf, "off", 3) == 0) {
             g_noise_factor.store(0.0f, std::memory_order_relaxed);
             g_noise_snr_db.store(1000.0f, std::memory_order_relaxed);
+            g_noise_tilt.store(0, std::memory_order_relaxed);
             std::fprintf(stderr, "%s: Rauschteppich aus\n", na->tool_name);
             continue;
         }
-        double snr_db = 0.0, bw_khz = 9.0;
-        int cnt = std::sscanf(buf, "%lf:%lf", &snr_db, &bw_khz);
+        double snr_db = 0.0, bw_khz = 9.0, tilt_v = 0.0;
+        int cnt = std::sscanf(buf, "%lf:%lf:%lf", &snr_db, &bw_khz, &tilt_v);
         if (cnt < 1 || !std::isfinite(snr_db)) continue;
         if (cnt < 2 || !std::isfinite(bw_khz)) bw_khz = 9.0;
+        // ohne 3. Feld: weisses Rauschen (rueckwaertskompatibel, wie im AMWaveSynth-Modulator)
+        const bool tilt = (cnt >= 3 && std::isfinite(tilt_v) && tilt_v > 0.5);
         if (bw_khz < 0.1) bw_khz = 0.1;
         if (snr_db >= 100.0) {                     // >= 100 dB = aus
             g_noise_factor.store(0.0f, std::memory_order_relaxed);
             g_noise_snr_db.store(1000.0f, std::memory_order_relaxed);
+            g_noise_tilt.store(0, std::memory_order_relaxed);
             continue;
         }
         if (snr_db < -20.0) snr_db = -20.0;
         // Weisses Rauschen ueber die Mischerbandbreite -> Leistung in bw_khz herausrechnen
         double factor = std::sqrt(na->rate / (4.0 * bw_khz * 1000.0)) * std::pow(10.0, -snr_db / 20.0);
+        if (tilt) {
+            // Koeffizienten der beiden Ein-Pol-Tiefpaesse wie im AMWaveSynth-Modulator
+            double a1 = 1.0 - std::exp(-2.0 * M_PI * NOISE_TILT_FC1_HZ / na->rate);
+            double a2 = 1.0 - std::exp(-2.0 * M_PI * NOISE_TILT_FC2_HZ / na->rate);
+            a1 = std::min(1.0, std::max(1e-6, a1));
+            a2 = std::min(1.0, std::max(1e-6, a2));
+            // Normierung: Leistungsdichte bei 1 MHz == Leistungsdichte des weissen Modells. Liegt 1 MHz
+            // nicht unter der Nyquistfrequenz (sehr niedrige Zielrate), wird auf 0,45 * fs bezogen.
+            const double ref_hz = std::min(NOISE_TILT_REF_HZ, 0.45 * na->rate);
+            const double h2 = onepole_h2(a1, ref_hz, na->rate) * onepole_h2(a2, ref_hz, na->rate);
+            factor /= std::sqrt(h2);
+            g_noise_a1.store(static_cast<float>(a1), std::memory_order_relaxed);
+            g_noise_a2.store(static_cast<float>(a2), std::memory_order_relaxed);
+        }
+        g_noise_tilt.store(tilt ? 1 : 0, std::memory_order_relaxed);
         g_noise_factor.store(static_cast<float>(factor), std::memory_order_relaxed);
         g_noise_snr_db.store(static_cast<float>(snr_db), std::memory_order_relaxed);
         if (!first_message_logged) {
-            std::fprintf(stderr, "%s: erster Rauschbefehl: SNR %.1f dB in %.1f kHz\n",
-                         na->tool_name, snr_db, bw_khz);
+            std::fprintf(stderr, "%s: erster Rauschbefehl: SNR %.1f dB in %.1f kHz (%s)\n",
+                         na->tool_name, snr_db, bw_khz,
+                         tilt ? "P.372-Neigung, SNR bei 1 MHz" : "weiss");
             first_message_logged = true;
         }
     }
@@ -551,9 +595,25 @@ void* noise_receiver(void* arg) {
 struct NoiseState {
     float factor = 0.0f;
     uint32_t prng = 0x9E3779B9u;
+    // Neigung (V1.2.9): Koeffizienten + Zustaende der beiden Ein-Pol-Tiefpaesse
+    int   tilt = 0;
+    float a1 = 1.0f, a2 = 1.0f;
+    float s1 = 0.0f, s2 = 0.0f;
 
-    // einmal pro Batch aufrufen: aktuellen Pegel uebernehmen
-    void poll() { factor = g_noise_factor.load(std::memory_order_relaxed); }
+    // einmal pro Batch aufrufen: aktuellen Pegel (und Neigung) uebernehmen
+    void poll() {
+        factor = g_noise_factor.load(std::memory_order_relaxed);
+        tilt   = g_noise_tilt.load(std::memory_order_relaxed);
+        a1     = g_noise_a1.load(std::memory_order_relaxed);
+        a2     = g_noise_a2.load(std::memory_order_relaxed);
+    }
+    // Neigung anwenden: zwei kaskadierte Ein-Pol-Tiefpaesse y += a*(x-y); bei tilt == 0 durchgereicht
+    float shape(float x) {
+        if (!tilt) return x;
+        s1 += a1 * (x - s1);
+        s2 += a2 * (s1 - s2);
+        return s2;
+    }
     // Normalverteilter Wert (Sigma = 1): Summe aus 4 gleichverteilten Bytes eines
     // Xorshift32 (Sigma der Summe = 147.8, Mittelwert 510)
     float gauss() {
@@ -1077,7 +1137,7 @@ int main(int argc, char** argv) {
                 // Rauschteppich: folgt wie die Sferics dem Pegel der Live-Sender
                 // (live_scale / fl2k_live_gain_shift) und dithert zugleich die Quantisierung
                 if (noise_amp > 0.0f) {
-                    mixed += static_cast<int32_t>(noise.gauss() * noise_amp) >> args.live_gain_shift;
+                    mixed += static_cast<int32_t>(noise.shape(noise.gauss() * noise_amp)) >> args.live_gain_shift;
                 }
             }
 
