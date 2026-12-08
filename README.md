@@ -22,13 +22,13 @@ Extensions by radiolab81:
   
 COHI-Player turns a Raspberry Pi or PC into a small "broadcast station" for vintage radios. It replays recordings of complete AM broadcast bands and/or current internet radio streams on several freely selectable carrier frequencies at the same time, so that an old receiver can be tuned across the dial just like in its day. 
 
-COHI-Player is part of the COHIRADIA project. Detailed information for installation, hardware setup and an archive with many recordings from 2006 on can be found on [COHIRADIA](https://www.cohiradia.org/).
+COHI-Player is part of the COHIRADIA project. Detailed information for installation, hardware setup can be found on COHIRADIA website.
 
 The radio frequency signal is generated either by an **STEMlab / Red Pitaya** board, by an inexpensive **FL2K USB-to-VGA dongle** (osmo-fl2k) or by a **smiSDR / parlioSDR** (radiolab81) that is fed with RF samples via the network.
 
 The COHI-Player-Universal does not need any manual interaction for loading or starting the playback of a spectrum file. It starts automatically to play all spectrum wav files stored on an USB stick or any internal directory. Thus, it is an ideal source to simulate antenna signals for historic radio receivers in large collections or museums.
 
-> **Important – please read before use:** The output of this software is a real RF signal in the medium wave band. Transmitting on these frequencies without a licence is illegal in most countries and can disturb other services. Connect the output to the receiver **by cable** and insulating transformer (please carefully read these [instructions](https://www.cohiradia.org/de/docs/getting_started/koppelgeraet/)) to the antenna input or use a coupling loop with negligible radiation. You are responsible for operating the setup in compliance with your local regulations.
+> **Important – please read before use:** The output of this software is a real RF signal in the medium wave band. Transmitting on these frequencies without a licence is illegal in most countries and can disturb other services. Connect the output to the receiver **by cable** and insulating transformer to the antenna input or use a coupling loop with negligible radiation. You are responsible for operating the setup in compliance with your local regulations.
 
 ---
 
@@ -183,7 +183,7 @@ The number of possible carriers in the above table are only estimations, the rea
 
 ## 4. Installation
 
-There are preconfigured plug&play-ready images available for Raspberry Pi 4 and Raspberry Pi 5 at the [COHIRADIA webpage](https://www.cohiradia.org/de/docs/getting_started/installation/). These images can be simply copied to a SD card to get a fully working COHIRADIA system.
+There are preconfigured plug&play-ready images available for Raspberry Pi 4 and Raspberry Pi 5 at the COHIRADIA website. These images can be simply copied to a SD card to get a fully working COHIRADIA system.
 
 ### Installation with the installer (recommended)
 
